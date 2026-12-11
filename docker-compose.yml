@@ -1,0 +1,13 @@
+services:
+  middleware:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: "http://+:8080"
+      PotterApi__BaseUrl: "http://us-central1-rh-challenges.cloudfunctions.net/potterApi/"
+      PotterApi__ApiKey: "${POTTER_API_KEY:?defina POTTER_API_KEY no ambiente}"
+      HogwartsApi__BaseUrl: "http://hogwarts-api:8080/api/Character/"
+    ports:
+      - "5003:8080"
