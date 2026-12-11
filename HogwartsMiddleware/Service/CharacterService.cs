@@ -1,161 +1,68 @@
 using Hogwarts.Middleware.Dtos;
+using Hogwarts.Middleware.Integration;
 using Hogwarts.Middleware.Interfaces.Service;
-using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Configuration;
-using Newtonsoft.Json;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.Configuration;
-using System.Linq;
-using System.Net.Http;
-using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Hogwarts.Middleware.Services
 {
-    public class CharacterService : ICharacterService
+    /// <summary>
+    /// Regra de negócio da fachada: valida a casa na Potter API e consulta
+    /// a API de Hogwarts. Não fala HTTP — depende dos dois clientes por interface.
+    /// </summary>
+    public sealed class CharacterService : ICharacterService
     {
+        private readonly IPotterApiClient _potter;
+        private readonly IHogwartsApiClient _hogwarts;
+        private readonly ILogger<CharacterService> _logger;
 
-        private readonly IHttpClientFactory _httpClientFactory;
-        private readonly IConfiguration _configuration;
-        private readonly IMemoryCache _memoryCache;
-
-        public CharacterService(IHttpClientFactory httpClientFactory, IConfiguration configuration, IMemoryCache memoryCache)
+        public CharacterService(
+            IPotterApiClient potter,
+            IHogwartsApiClient hogwarts,
+            ILogger<CharacterService> logger)
         {
-
-            _httpClientFactory = httpClientFactory;
-            _configuration = configuration;
-            _memoryCache = memoryCache;
+            _potter = potter;
+            _hogwarts = hogwarts;
+            _logger = logger;
         }
 
-        public async Task<bool> Delete(Guid id)
+        public async Task<CasasVerificacao> VerificarCasaAsync(Guid idCasa, CancellationToken cancellationToken)
         {
+            var resultado = await _potter.CasaExisteAsync(idCasa, cancellationToken);
 
-            var request = id.ToString();
-            var client = _httpClientFactory.CreateClient("HogwartsRepositoryApiService");
-            var result = await client.DeleteAsync(request);
-
-
-            if (result.IsSuccessStatusCode)
+            return resultado switch
             {
-                var responseContent = result.Content.ReadAsStringAsync().Result;
-                return Convert.ToBoolean(responseContent);
-            }
-            else
-            {
-                return false;
-            }
+                CasasResultado.Existe => CasasVerificacao.Existe,
+                CasasResultado.NaoExiste => CasasVerificacao.NaoExiste,
+                _ => CasasVerificacao.Indisponivel
+            };
         }
 
-        public async Task<CharacterResultDto> Get(Guid id)
+        public Task<CharacterResultDto> Get(Guid id, CancellationToken cancellationToken) =>
+            _hogwarts.GetAsync(id, cancellationToken);
+
+        public async Task<IEnumerable<CharacterResultDto>> GetAllCharacterHouse(
+            string house,
+            CancellationToken cancellationToken)
         {
-            var request = id.ToString();
-            var client = _httpClientFactory.CreateClient("HogwartsRepositoryApiService");
-            var result = await client.GetAsync(request);
-
-
-            if (result.IsSuccessStatusCode)
+            if (string.IsNullOrWhiteSpace(house))
             {
-                var responseContent = result.Content.ReadAsStringAsync().Result;
-                var obj = JsonConvert.DeserializeObject<CharacterResultDto>(responseContent);
-
-                return obj;
-            }
-            return null;
-        }
-
-        public async Task<IEnumerable<CharacterResultDto>> GetAllCharacterHouse(string house)
-        {
-            var request = $"GetAllCharacterHouse/house={house}";
-            var client = _httpClientFactory.CreateClient("HogwartsRepositoryApiService");
-            var result = await client.GetAsync(request);
-
-
-            if (result.IsSuccessStatusCode)
-            {
-                var responseContent = result.Content.ReadAsStringAsync().Result;
-                var obj = JsonConvert.DeserializeObject<IEnumerable<CharacterResultDto>>(responseContent);
-
-                return obj;
-            }
-            return null;
-        }
-
-        public async Task<CharacterResultDto> Post(CharacterInsertDto character)
-        {
-
-            var jsonContent = JsonConvert.SerializeObject(character);
-            var contentString = new StringContent(jsonContent, Encoding.UTF8, "application/json");
-            var client = _httpClientFactory.CreateClient("HogwartsRepositoryApiService");
-            var result = await client.PostAsync("", contentString);
-            if (result.IsSuccessStatusCode)
-            {
-                var responseContent = result.Content.ReadAsStringAsync().Result;
-                var obj = JsonConvert.DeserializeObject<CharacterResultDto>(responseContent);
-
-                return obj;
-            }
-            return null;
-        }
-
-        public async Task<CharacterResultDto> Put(CharacterUpdateDto character)
-        {
-            var jsonContent = JsonConvert.SerializeObject(character);
-            var contentString = new StringContent(jsonContent, Encoding.UTF8, "application/json");
-            var client = _httpClientFactory.CreateClient("HogwartsRepositoryApiService");
-            var result = await client.PutAsync("", contentString);
-            if (result.IsSuccessStatusCode)
-            {
-                var responseContent = result.Content.ReadAsStringAsync().Result;
-                var obj = JsonConvert.DeserializeObject<CharacterResultDto>(responseContent);
-
-                return obj;
-            }
-            return null;
-        }
-
-
-        public async Task<bool> GetHousesApiPotter(Guid id)
-        {
-            var cacheKey = "PotterApiService";
-            if (!_memoryCache.TryGetValue(cacheKey, out Houses obj))
-            {
-
-                var apikey = _configuration.GetValue(typeof(string), "apikey");
-                var client = _httpClientFactory.CreateClient("PotterApiService");
-                client.DefaultRequestHeaders.Add("apikey", apikey.ToString());
-                var request = $"houses";
-                var result = await client.GetAsync(request);
-
-                var cacheExpiryOptions = new MemoryCacheEntryOptions
-                {
-                    AbsoluteExpiration = DateTime.Now.AddMinutes(5),
-                    Priority = CacheItemPriority.High,
-                    SlidingExpiration = TimeSpan.FromMinutes(2)
-                };
-                
-                if (result.IsSuccessStatusCode)
-                {
-                    var responseContent = result.Content.ReadAsStringAsync().Result;
-                    obj = JsonConvert.DeserializeObject<Houses>(responseContent);
-                }
-                else
-                    return false;
-
-                _memoryCache.Set(cacheKey, obj, cacheExpiryOptions);
+                return null;
             }
 
-            var exists = await ValidHouseExists(obj, id);
-            return exists;
+            return await _hogwarts.GetByHouseAsync(house, cancellationToken);
         }
 
+        public Task<CharacterResultDto> Post(CharacterInsertDto character, CancellationToken cancellationToken) =>
+            _hogwarts.PostAsync(character, cancellationToken);
 
-        public async Task<bool> ValidHouseExists(Houses houses, Guid idHouse)
-        {
-            var exists = houses.HousesHouses.Where(T => T.Id == idHouse).Count() > 0;
-            return exists;
-        }
+        public Task<CharacterResultDto> Put(CharacterUpdateDto character, CancellationToken cancellationToken) =>
+            _hogwarts.PutAsync(character, cancellationToken);
 
+        public Task<bool> Delete(Guid id, CancellationToken cancellationToken) =>
+            _hogwarts.DeleteAsync(id, cancellationToken);
     }
 }
-

@@ -1,106 +1,144 @@
 using Hogwarts.Middleware.DependencyInjection;
+using Hogwarts.Middleware.Integration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.OpenApi.Models;
-using Polly;
-using Polly.Extensions.Http;
 using System;
-using System.Net.Http;
+using System.IO;
+using System.Reflection;
 
 namespace Hogwarts
 {
     public class Startup
     {
-        public Startup(IConfiguration configuration)
+        public Startup(IConfiguration configuration, IWebHostEnvironment environment)
         {
             Configuration = configuration;
+            _environment = environment;
         }
 
         public IConfiguration Configuration { get; }
 
-        // This method gets called by the runtime. Use this method to add services to the container.
+        private readonly IWebHostEnvironment _environment;
+
         public void ConfigureServices(IServiceCollection services)
         {
-            var circuitBreakerPolicy = Policy
-                    .HandleResult<HttpResponseMessage>(r => !r.IsSuccessStatusCode)
-                    .CircuitBreakerAsync(2, TimeSpan.FromSeconds(30), OnBreak, OnReset, OnHalfOpen);
-
-
             ConfigurationDependency.ConfigureDependencies(services);
 
             services.AddControllers();
-            services.AddSwaggerGen(c =>
+            services.AddEndpointsApiExplorer();
+
+            services.AddSwaggerGen(opcoes =>
             {
-                c.SwaggerDoc("v1", new OpenApiInfo { Title = "Hogwarts", Version = "v1" });
+                opcoes.SwaggerDoc("v1", new OpenApiInfo
+                {
+                    Title = "Hogwarts Middleware",
+                    Version = "v1",
+                    Description = "Fachada sobre a Potter API e a API de Hogwarts. " +
+                                  "Valida a casa antes de gravar o personagem e isola as duas dependências externas."
+                });
+
+                var xml = Path.Combine(AppContext.BaseDirectory, $"{Assembly.GetExecutingAssembly().GetName().Name}.xml");
+                if (File.Exists(xml))
+                {
+                    opcoes.IncludeXmlComments(xml);
+                }
             });
 
-            services.AddHttpClient("PotterApiService", client =>
-            {
-                client.BaseAddress = new Uri(Configuration.GetValue<string>("PotterApi"));
-                client.DefaultRequestHeaders.Add("Accept", "application/json");
-            }).AddPolicyHandler(circuitBreakerPolicy)
-              .AddPolicyHandler(GetRetryPolicy());
+            // ---- Potter API -------------------------------------------------
+            var potterBase = LerUrlObrigatoria("PotterApi:BaseUrl", "PotterApi__BaseUrl");
+            var apiKey = Configuration["PotterApi:ApiKey"];
 
-
-            services.AddHttpClient("HogwartsRepositoryApiService", client =>
+            if (string.IsNullOrWhiteSpace(apiKey))
             {
-                client.BaseAddress = new Uri(Configuration.GetValue<string>("HogwartsRepository"));
-                client.DefaultRequestHeaders.Add("Accept", "application/json");
-            }).AddPolicyHandler(circuitBreakerPolicy)
-              .AddPolicyHandler(GetRetryPolicy()); 
+                throw new InvalidOperationException(
+                    "A chave da Potter API não foi configurada. " +
+                    "Defina PotterApi__ApiKey no ambiente (nunca no appsettings versionado).");
+            }
+
+            services.AddHttpClient<IPotterApiClient, PotterApiClient>(cliente =>
+            {
+                cliente.BaseAddress = new Uri(potterBase, UriKind.Absolute);
+                cliente.Timeout = TimeSpan.FromSeconds(10);
+                cliente.DefaultRequestHeaders.Add("Accept", "application/json");
+                cliente.DefaultRequestHeaders.Add("apikey", apiKey);
+            })
+            .AddStandardResilienceHandler(opcoes =>
+            {
+                // A lista de casas tem cache de 5 minutos; quando a Potter API está
+                // fora, é melhor falhar rápido (503) do que segurar a requisição.
+                opcoes.Retry.MaxRetryAttempts = 2;
+                opcoes.CircuitBreaker.MinimumThroughput = 5;
+                opcoes.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(20);
+                opcoes.AttemptTimeout.Timeout = TimeSpan.FromSeconds(5);
+            });
+
+            // ---- API de Hogwarts --------------------------------------------
+            var hogwartsBase = LerUrlObrigatoria("HogwartsApi:BaseUrl", "HogwartsApi__BaseUrl");
+
+            services.AddHttpClient<IHogwartsApiClient, HogwartsApiClient>(cliente =>
+            {
+                cliente.BaseAddress = new Uri(hogwartsBase, UriKind.Absolute);
+                cliente.Timeout = TimeSpan.FromSeconds(10);
+                cliente.DefaultRequestHeaders.Add("Accept", "application/json");
+            })
+            .AddStandardResilienceHandler(opcoes =>
+            {
+                // Um 404 aqui é "personagem não existe", não falha transitória.
+                // O handler padrão só repete 5xx/408/429, que é o comportamento certo.
+                opcoes.Retry.MaxRetryAttempts = 2;
+                opcoes.CircuitBreaker.MinimumThroughput = 5;
+                opcoes.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(20);
+                opcoes.AttemptTimeout.Timeout = TimeSpan.FromSeconds(5);
+            });
 
             services.AddMemoryCache();
         }
 
-        // This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
         {
             if (env.IsDevelopment())
             {
                 app.UseDeveloperExceptionPage();
-                app.UseSwagger();
-                app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Hogwarts v1"));
             }
 
-            app.UseHttpsRedirection();
+            // Antes o Swagger só existia em Development, então quem subia a
+            // aplicação em container via Docker nunca conseguia abrir o contrato.
+            app.UseSwagger();
+            app.UseSwaggerUI(opcoes =>
+            {
+                opcoes.SwaggerEndpoint("/swagger/v1/swagger.json", "Hogwarts Middleware v1");
+                opcoes.RoutePrefix = string.Empty;
+            });
 
             app.UseRouting();
-
             app.UseAuthorization();
 
             app.UseEndpoints(endpoints =>
             {
                 endpoints.MapControllers();
+                endpoints.MapGet("/health", () => Results.Ok(new { status = "ok" }));
             });
         }
-        private void OnHalfOpen()
-        {
-            Console.WriteLine("Circuit in test mode, one request will be allowed.");
-        }
 
-        private void OnReset()
+        /// <summary>
+        /// Lê uma URL obrigatória da configuração e falha com mensagem clara
+        /// quando ausente, em vez de estourar ArgumentNullException no Uri.
+        /// </summary>
+        private string LerUrlObrigatoria(string chave, string variavelDeAmbiente)
         {
-            Console.WriteLine("Circuit closed, requests flow normally.");
-        }
+            var valor = Configuration[chave];
 
-        private void OnBreak(DelegateResult<HttpResponseMessage> result, TimeSpan ts)
-        {
-            Console.WriteLine("Circuit cut, requests will not flow.");
-        }
+            if (string.IsNullOrWhiteSpace(valor))
+            {
+                throw new InvalidOperationException(
+                    $"A configuração '{chave}' não foi definida. Defina {variavelDeAmbiente} no ambiente.");
+            }
 
-        private IAsyncPolicy<HttpResponseMessage> GetRetryPolicy()
-        {
-            return HttpPolicyExtensions
-                // HttpRequestException, 5XX and 408  
-                .HandleTransientHttpError()
-                // 404  
-                .OrResult(msg => msg.StatusCode == System.Net.HttpStatusCode.NotFound)
-                // Retry two times after delay  
-                .WaitAndRetryAsync(2, retryAttempt => TimeSpan.FromSeconds(Math.Pow(2, retryAttempt)))
-                ;
+            return valor;
         }
     }
 }
