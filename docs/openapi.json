@@ -1,0 +1,200 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "Hogwarts Middleware",
+    "description": "Fachada sobre a Potter API e a API de Hogwarts. Valida a casa antes de gravar o personagem e isola as duas dependências externas, cada uma com sua própria política de resiliência.",
+    "version": "v1"
+  },
+  "paths": {
+    "/api/Character/GetAllCharacterHouse/house={house}": {
+      "get": {
+        "tags": ["Character"],
+        "summary": "Lista os personagens de uma casa.",
+        "parameters": [
+          {
+            "name": "house",
+            "in": "path",
+            "description": "Id da casa (GUID).",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/CharacterResultDto" } } } }
+          },
+          "400": {
+            "description": "Id da casa ilegível, ou o serviço de personagens recusou a consulta.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          }
+        }
+      }
+    },
+    "/api/Character/{id}": {
+      "get": {
+        "tags": ["Character"],
+        "summary": "Busca um personagem pelo id.",
+        "operationId": "GetWithId",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CharacterResultDto" } } }
+          },
+          "404": {
+            "description": "Nenhum personagem com este id.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Character"],
+        "summary": "Remove um personagem.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removido.",
+            "content": { "application/json": { "schema": { "type": "boolean" } } }
+          },
+          "404": {
+            "description": "Nenhum personagem com este id.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          }
+        }
+      }
+    },
+    "/api/Character": {
+      "post": {
+        "tags": ["Character"],
+        "summary": "Cadastra um personagem. A casa é validada na Potter API antes.",
+        "description": "A casa é validada na Potter API antes de gravar. Casas inválidas devolvem 422; Potter API fora do ar devolve 503 com `Retry-After`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CharacterInsertDto" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Personagem criado.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CharacterResultDto" } } }
+          },
+          "400": {
+            "description": "Campos obrigatórios ausentes ou inválidos.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          },
+          "422": {
+            "description": "Casa malformada ou inexistente na Potter API.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          },
+          "503": {
+            "description": "Potter API indisponível. Envia Retry-After.",
+            "headers": {
+              "Retry-After": { "description": "Segundos sugeridos antes de tentar de novo.", "schema": { "type": "string" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Character"],
+        "summary": "Atualiza um personagem existente.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CharacterUpdateDto" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Personagem atualizado.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CharacterResultDto" } } }
+          },
+          "404": {
+            "description": "Nenhum personagem com este id.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          },
+          "422": {
+            "description": "Casa malformada ou inexistente na Potter API.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          },
+          "503": {
+            "description": "Potter API indisponível. Envia Retry-After.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProblemDetails" } } }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Verificação de vivacidade.",
+        "responses": { "200": { "description": "OK" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CharacterInsertDto": {
+        "required": ["house", "name", "patronus", "role", "school"],
+        "type": "object",
+        "properties": {
+          "name": { "maxLength": 100, "type": "string" },
+          "role": { "maxLength": 100, "type": "string" },
+          "school": { "maxLength": 100, "type": "string" },
+          "house": { "maxLength": 36, "type": "string", "description": "GUID de uma casa da Potter API." },
+          "patronus": { "maxLength": 100, "type": "string" }
+        },
+        "additionalProperties": false,
+        "example": {
+          "name": "Hermione",
+          "role": "student",
+          "school": "Hogwarts",
+          "house": "1760529f-6d51-4cb1-bcb1-25087fce5bde",
+          "patronus": "otter"
+        }
+      },
+      "CharacterResultDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string", "nullable": true },
+          "role": { "type": "string", "nullable": true },
+          "school": { "type": "string", "nullable": true },
+          "house": { "type": "string", "nullable": true },
+          "patronus": { "type": "string", "nullable": true }
+        },
+        "additionalProperties": false
+      },
+      "CharacterUpdateDto": {
+        "required": ["house", "id", "name", "patronus", "role", "school"],
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "maxLength": 100, "type": "string" },
+          "role": { "maxLength": 100, "type": "string" },
+          "school": { "maxLength": 100, "type": "string" },
+          "house": { "maxLength": 36, "type": "string", "description": "GUID de uma casa da Potter API." },
+          "patronus": { "maxLength": 100, "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string", "nullable": true },
+          "title": { "type": "string", "nullable": true },
+          "status": { "type": "integer", "format": "int32", "nullable": true },
+          "detail": { "type": "string", "nullable": true },
+          "instance": { "type": "string", "nullable": true }
+        },
+        "additionalProperties": {}
+      }
+    }
+  }
+}
