@@ -111,7 +111,7 @@ Cada item é um defeito real do código anterior:
 
 ## O que fazer com a chave exposta
 
-A chave que estava no `appsettings.json` (`6631f637-…`) **precisa ser trocada**. Removê-la do arquivo não a invalida: ela continua no histórico do Git, que é público. Só o responsável pela Potter API pode rotacioná-la.
+A chave que estava no `appsettings.json` **precisa ser trocada**. Removê-la do arquivo não a invalida: ela continua no histórico do Git, que é público. Só o responsável pela Potter API pode rotacioná-la.
 
 Repositório de portfólio não é chave de produção — mas a lição vale: **segredo não entra em arquivo versionado**, nem uma vez.
 
